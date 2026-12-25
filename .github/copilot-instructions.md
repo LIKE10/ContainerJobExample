@@ -4,15 +4,15 @@
 
 ```bash
 # Build the entire solution
-dotnet build ContainerJobExample.sln
+dotnet build ContainerJobExample.slnx
 
 # Run a specific project locally
 dotnet run --project src/ManualExample/ManualExample.csproj
 dotnet run --project src/ScheduledExample/ScheduledExample.csproj
 
-# Docker builds (run from repo root)
-docker build --tag manualexample:local --file src/ManualExample/Dockerfile .
-docker build --tag scheduledexample:local --file src/ScheduledExample/Dockerfile .
+# Docker builds (run from repo root; the build context is the project folder)
+docker build --tag manualexample:local src/ManualExample
+docker build --tag scheduledexample:local src/ScheduledExample
 ```
 
 There are no tests configured in this repository.
@@ -23,7 +23,7 @@ az bicep lint --file infra/main.bicep
 az bicep build --file infra/main.bicep
 ```
 
-Bicep lint and build also run automatically on push/PR when files under `infra/` change (`.github/workflows/validate-bicep.yml`).
+Bicep lint and build also run automatically on push/PR when files under `infra/` change (`.github/workflows/validate-bicep.yml`), covering `acr.bicep`, `main.bicep`, `prereqs.bicep` and `container-job.bicep`.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ Each job follows this flow: `Program.cs` configures the host → registers a `Wo
 
 **Infrastructure** is defined in `infra/main.bicep` and provisions: Log Analytics → Application Insights → Container Apps Environment → two Container App Jobs (manual-trigger and cron-schedule). A pre-existing user-assigned managed identity with `acrPull` is required for ACR authentication.
 
-**CI/CD** (`.github/workflows/deploy.yml`) is manual-dispatch only and runs: Build → Containerize (tagged with GitHub run ID) → Deploy to Azure.
+**CI/CD** (`.github/workflows/deploy.yml`) is manual-dispatch only and runs: Build → Containerize (tagged with GitHub run ID) → Deploy to Azure. The deploy step does not use `main.bicep`; it deploys each job with `infra/container-job.bicep` into an existing Container Apps Environment. `infra/acr.bicep` and `infra/prereqs.bicep` provision the registry and shared resources.
 
 ## Conventions
 
@@ -51,9 +51,9 @@ All projects use **Serilog** with two sinks: Console and Application Insights. U
 
 ### Adding a new job
 1. Create a new project under `src/` using `Microsoft.NET.Sdk.Worker` targeting `net10.0`
-2. Add the same three NuGet packages: `Microsoft.ApplicationInsights.WorkerService`, `Serilog.AspNetCore`, `Serilog.Sinks.ApplicationInsights`
-3. Copy the `Program.cs` host setup pattern (App Insights + Serilog configuration)
+2. Add the same four NuGet packages: `Azure.Identity`, `Microsoft.ApplicationInsights.WorkerService`, `Serilog.AspNetCore`, `Serilog.Sinks.ApplicationInsights`
+3. Copy the `Program.cs` host setup pattern (App Insights + managed identity credential + Serilog configuration)
 4. Implement a `Worker : BackgroundService` following the try/catch/finally pattern above
 5. Add a `Dockerfile` in the new project folder under `src/<JobName>/` (multi-stage: sdk build → aspnet runtime)
 6. Add the corresponding Container App Job resource in `infra/main.bicep`
-7. Update `.github/workflows/deploy.yml` to build, containerize, and deploy the new job
+7. Update `.github/workflows/deploy.yml` to build, containerize, and deploy the new job (with `infra/container-job.bicep`)
