@@ -14,8 +14,12 @@ A collection of .NET Worker Services packaged as Docker containers and deployed 
 ```
 ContainerJobExample/
 ├── infra/
+│   ├── acr.bicep                    # Container Registry and its resource group
+│   ├── prereqs.bicep                # Managed identity, AcrPull role, Log Analytics, App Insights, Container Apps Env
+│   ├── container-job.bicep          # Single Container App Job (used by CI/CD)
 │   ├── main.bicep                   # Bicep template – Log Analytics, App Insights, Container Apps Env, both Jobs
-│   └── main.bicepparam              # Default parameter values (region, app name)
+│   ├── main.bicepparam              # Default parameter values (region, app name)
+│   └── modules/                     # Modules used by the templates above
 ├── src/
 │   ├── ManualExample/
 │   │   ├── ManualExample.csproj     # .NET 10 Worker Service project
@@ -29,7 +33,8 @@ ContainerJobExample/
 │       └── Worker.cs                # BackgroundService that runs the scheduled job logic
 └── .github/
     └── workflows/
-        └── deploy.yml               # CI/CD: build → containerize → deploy (both examples)
+        ├── deploy.yml               # CI/CD: build → containerize → deploy (both examples)
+        └── validate-bicep.yml       # Bicep lint and build on changes under infra/
 ```
 
 ---
@@ -73,7 +78,7 @@ The worker apps support an optional `AZURE_CLIENT_ID` environment variable:
 - If `AZURE_CLIENT_ID` is not set, the app uses the default runtime managed identity.
 - If `AZURE_CLIENT_ID` is set, the app authenticates with that specific user-assigned managed identity.
 
-Set this value on both Container App Jobs if you need to pin the identity explicitly:
+Jobs deployed with `infra/container-job.bicep` (including by CI/CD) have this set automatically. For jobs deployed with `infra/main.bicep`, set this value on both Container App Jobs if you need to pin the identity explicitly:
 
 ```bash
 az containerapp job update \
@@ -93,13 +98,14 @@ Configure the following secrets in **Settings → Secrets and variables → Acti
 
 | Secret | Description |
 |--------|-------------|
-| `AZURE_CREDENTIALS` | JSON service-principal credentials for `azure/login` |
+| `AZURE_CLIENT_ID` | Client ID used by `azure/login` (OIDC) |
+| `AZURE_TENANT_ID` | Microsoft Entra tenant ID |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
 | `AZURE_RESOURCE_GROUP` | Target resource group name |
-| `AZURE_LOCATION` | Azure region (e.g. `canadacentral`) |
-| `APP_NAME` | Application base name (must match `appName` in the param file) |
 | `ACR_NAME` | ACR resource name (without `.azurecr.io`) |
 | `ACR_LOGIN_SERVER` | ACR login server, e.g. `myacr.azurecr.io` |
-| `MANAGED_IDENTITY_RESOURCE_ID` | Full resource ID of the user-assigned managed identity used for ACR authentication |
+| `CONTAINER_APPS_ENVIRONMENT_ID` | Resource ID of the Container Apps Environment |
+| `APP_INSIGHTS_CONNECTION_STRING` | Application Insights connection string |
 
 ---
 
@@ -119,11 +125,11 @@ dotnet run --project src/ScheduledExample/ScheduledExample.csproj
 
 ```bash
 # ManualExample
-docker build --tag manualexample:local --file src/ManualExample/Dockerfile .
+docker build --tag manualexample:local src/ManualExample
 docker run --rm manualexample:local
 
 # ScheduledExample
-docker build --tag scheduledexample:local --file src/ScheduledExample/Dockerfile .
+docker build --tag scheduledexample:local src/ScheduledExample
 docker run --rm scheduledexample:local
 ```
 
@@ -171,7 +177,7 @@ The workflow at `.github/workflows/deploy.yml` is triggered manually (`workflow_
 
 1. **Build** – restores and publishes both .NET projects, uploads the artifacts.
 2. **Containerize** – builds Docker images for both examples (tagged with the GitHub run ID) and saves them as artifacts.
-3. **Deploy** – logs in to Azure and ACR, pushes both images, deploys the Bicep template, then updates both Container App Jobs to use the new images.
+3. **Deploy** – logs in to Azure (OIDC) and ACR, pushes both images, deploys `infra/container-job.bicep` once per job (`manualcontainer-job` and `scheduledcontainer-job`), then updates both Container App Jobs to use the new images.
 
 ---
 
@@ -184,8 +190,8 @@ az acr login --name containerjobtstacr --resource-group containerjobtstacr-rg
 
 # Build and push images
 ```powershell
-docker build -t containerjobtstacr.azurecr.io/manualexample:latest -f src/ManualExample/Dockerfile .
-docker build -t containerjobtstacr.azurecr.io/scheduledexample:latest -f src/ScheduledExample/Dockerfile .
+docker build -t containerjobtstacr.azurecr.io/manualexample:latest src/ManualExample
+docker build -t containerjobtstacr.azurecr.io/scheduledexample:latest src/ScheduledExample
 docker push containerjobtstacr.azurecr.io/manualexample:latest
 docker push containerjobtstacr.azurecr.io/scheduledexample:latest
 ```
@@ -213,6 +219,8 @@ az deployment group create `
 ```
 
 ## Running the Jobs
+
+The job names below apply to `infra/main.bicep` deployments. For jobs deployed by CI/CD, use `manualcontainer-job` or `scheduledcontainer-job`.
 
 ### ManualExample
 
